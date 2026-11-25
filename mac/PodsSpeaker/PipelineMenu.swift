@@ -175,19 +175,36 @@ struct PipelineTroubleshootLaunch: Equatable {
     let prompt: String
     let promptURL: URL
     let scriptURL: URL
+    let codexConfigURL: URL
     let openArguments: [String]
 }
 
+/// Troubleshoot (AI) runs Codex CLI against DeepSeek V4 Flash served by the local DwarfStar ds4-server.
+/// The launch script starts the server when nothing serves its port and stops it when the last
+/// Troubleshoot window that relies on it closes. A server started elsewhere keeps running.
 enum PipelineTroubleshoot {
-    static let model = "grok-4.6"
+    static let model = "deepseek-v4-flash"
+    static let provider = "ds4"
     static let reasoningEffort = "high"
+    static let contextWindow = 100_000
+    static let autoCompactTokenLimit = 85_000
+    static let serverPort = 8040
+    static let serverReadyTimeoutSeconds = 600
     static let ghosttyURL = URL(fileURLWithPath: "/Applications/Ghostty.app")
+    static let codexURL = URL(fileURLWithPath: "/opt/homebrew/bin/codex")
 
     static var homeURL: URL { FileManager.default.homeDirectoryForCurrentUser }
     static var repositoryURL: URL { homeURL.appendingPathComponent("projects/podcasts") }
-    static var grokURL: URL { homeURL.appendingPathComponent(".grok/bin/grok") }
+    static var cargoBinURL: URL { homeURL.appendingPathComponent(".cargo/bin") }
+    static var serverLauncherURL: URL { homeURL.appendingPathComponent("dwarfstar/bin/ds4-flash-server") }
+    static var serverLogURL: URL { homeURL.appendingPathComponent("dwarfstar/server.log") }
+    /// Shared with the DwarfStar Raycast toggle, so it can stop a server started here.
+    static var serverPIDURL: URL { homeURL.appendingPathComponent("dwarfstar/server.pid") }
+    static var stateURL: URL { homeURL.appendingPathComponent(".local/share/pods/troubleshoot", isDirectory: true) }
     static var databaseURL: URL { homeURL.appendingPathComponent(".local/share/pods/data/pods.sqlite") }
     static var serviceLogURL: URL { homeURL.appendingPathComponent(".local/share/pods/service.log") }
+    static var serviceErrorLogURL: URL { homeURL.appendingPathComponent(".local/share/pods/service-error.log") }
+    static var serverBaseURL: String { "http://127.0.0.1:\(serverPort)" }
 
     static func prompt(for episode: PipelineEpisode) -> String {
         let progress: String
@@ -198,9 +215,11 @@ enum PipelineTroubleshoot {
         } else {
             progress = "unknown"
         }
+        let retryAvailable = episode.canRetry.map { $0 ? "yes" : "no" } ?? "unknown"
         return """
-        Investigate this Pods pipeline item that needs attention. Work in \(repositoryURL.path). Diagnose first. Do not mutate the live SQLite database, retry jobs, deploy, or change production data unless I explicitly ask after you report.
+        Troubleshoot and repair this Pods pipeline item. Work in \(repositoryURL.path). You run as \(model) on DwarfStar, a local server, so keep command output short (head, tail, grep, LIMIT).
 
+        Job ID: \(episode.id)
         Episode ID: \(episode.episodeId)
         Title: \(episode.title)
         Podcast: \(episode.podcastTitle)
@@ -209,19 +228,58 @@ enum PipelineTroubleshoot {
         Last error: \(episode.lastErrorMessage ?? "none")
         Blocking reason: \(episode.blockingReason ?? "none")
         Progress: \(progress)
+        Retry available: \(retryAvailable)
 
-        The menu bar reads pending jobs from:
-        \(databaseURL.path)
-        using browser_pending_jobs joined to episodes and podcasts.
-
-        Service log:
-        \(serviceLogURL.path)
+        Evidence you can read:
+        - Pipeline snapshot (what the menu bar shows): curl -s \(PipelineClient.endpoint)
+        - Live database, read only: sqlite3 -readonly \(databaseURL.path)
+          Jobs are in browser_jobs (stage, attempts, error, error_code, next_retry_at). The menu reads browser_pending_jobs joined to episodes and podcasts.
+        - Logs: \(serviceLogURL.path) and \(serviceErrorLogURL.path)
+        - Code: backend/src/local_worker.rs (job stages and failure handling), backend/src/reliability.rs (error codes, retry limits, the retry endpoint), backend/src/jev.rs (TypeSafe ad classifier client).
 
         Please:
-        1. Confirm the current job/episode row and related log lines with evidence.
-        2. Explain why this item is in the attention list (failed, blocked, review, or a blocking reason).
-        3. Identify the smallest likely fix or retry path.
-        4. Stop after the diagnosis unless I ask you to implement or repair.
+        1. Confirm the job and episode state with evidence: rows, timestamps, log lines, and retained work.
+        2. Explain why this item needs attention and find the root cause. Keep what the evidence shows separate from what you infer.
+        3. Apply the smallest safe fix.
+           - If the failure was transient and work is retained, retry it through the supported endpoint and expect HTTP 202:
+             curl -sS -w '%{http_code}\\n' -X POST -H 'Content-Type: application/json' -d '{"id":"\(episode.id)"}' \(PipelineClient.endpoint)/retry
+             Then check the snapshot for up to 5 minutes and report whether the job advanced, finished, or failed again.
+           - If code must change, make the smallest change in this repository and run cargo test --manifest-path backend/Cargo.toml --features passkey. Leave the change uncommitted.
+           - Do not write to the SQLite database directly, delete cached work, change credentials, commit, push, install, or deploy.
+        4. End with a short report: root cause, evidence, fix applied, verification, and recommended follow-up.
+        """
+    }
+
+    /// A dedicated CODEX_HOME keeps the personal Codex configuration (MCP servers, approval policy) out of these sessions.
+    static func codexConfig(repositoryURL: URL = repositoryURL) -> String {
+        """
+        # Written by Pods Pipeline Preview before each Troubleshoot (AI) launch. Edits are replaced.
+        model = \(tomlQuote(model))
+        model_provider = \(tomlQuote(provider))
+        model_reasoning_effort = \(tomlQuote(reasoningEffort))
+        model_context_window = \(contextWindow)
+        model_auto_compact_token_limit = \(autoCompactTokenLimit)
+        approval_policy = "on-request"
+        sandbox_mode = "workspace-write"
+        check_for_update_on_startup = false
+
+        [sandbox_workspace_write]
+        network_access = true
+
+        [model_providers.\(provider)]
+        name = "DwarfStar"
+        base_url = \(tomlQuote(serverBaseURL + "/v1"))
+        wire_api = "responses"
+        stream_idle_timeout_ms = 1000000
+
+        [projects.\(tomlQuote(repositoryURL.path))]
+        trust_level = "trusted"
+
+        # Codex otherwise copies itself into CODEX_HOME and leaves a background app-server daemon running.
+        [features]
+        daemon_auto_start = false
+        in_app_updates = false
+
         """
     }
 
@@ -236,46 +294,219 @@ enum PipelineTroubleshoot {
         ]
     }
 
+    static func launchScript(promptURL: URL, stateDirectory: URL, repositoryURL: URL = repositoryURL) -> String {
+        let codexHome = stateDirectory.appendingPathComponent("codex", isDirectory: true)
+        let dwarfstarState = stateDirectory.appendingPathComponent("dwarfstar", isDirectory: true)
+        let sessions = dwarfstarState.appendingPathComponent("sessions", isDirectory: true)
+        let ownedPID = dwarfstarState.appendingPathComponent("server.pid")
+        return """
+        #!/bin/zsh
+        # Pods Troubleshoot (AI): \(model) on DwarfStar through Codex CLI.
+        set -uo pipefail
+        export PATH=\(shellQuote(cargoBinURL.path)):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+        export CODEX_HOME=\(shellQuote(codexHome.path))
+        cd -- \(shellQuote(repositoryURL.path)) || exit 1
+
+        port=\(serverPort)
+        models_url=\(shellQuote(serverBaseURL + "/v1/models"))
+        launcher=\(shellQuote(serverLauncherURL.path))
+        server_log=\(shellQuote(serverLogURL.path))
+        raycast_pid_file=\(shellQuote(serverPIDURL.path))
+        sessions_dir=\(shellQuote(sessions.path))
+        owned_pid_file=\(shellQuote(ownedPID.path))
+        ready_timeout=\(serverReadyTimeoutSeconds)
+        finished=0
+        # Runs a command in its own session, so this window's terminal signals and process group never reach it.
+        detach=(/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec failed: $!"' --)
+
+        mkdir -p -- "$sessions_dir"
+        : >"$sessions_dir/$$"
+
+        close_prompt() {
+          print -n -- "Press any key to close."
+          read -k 1 2>/dev/null
+        }
+
+        is_dwarfstar() {
+          [[ -n ${1:-} && "$(ps -o comm= -p "$1" 2>/dev/null)" == *ds4-server* ]]
+        }
+
+        owned_pid() {
+          cat -- "$owned_pid_file" 2>/dev/null
+        }
+
+        server_ready() {
+          curl -sf --max-time 5 -o /dev/null -- "$models_url"
+        }
+
+        # Other Troubleshoot windows still using DwarfStar. Entries for closed windows are pruned.
+        other_sessions() {
+          local f found=1
+          for f in "$sessions_dir"/*(N); do
+            [[ ${f:t} == $$ ]] && continue
+            if kill -0 "${f:t}" 2>/dev/null; then found=0; else rm -f -- "$f"; fi
+          done
+          return $found
+        }
+
+        # Pid files are removed only after the process exits, so a new window waits for a server that is still stopping.
+        stop_owned_server() {
+          local pid i
+          pid=$(owned_pid)
+          if ! is_dwarfstar "$pid"; then
+            rm -f -- "$owned_pid_file"
+            return 0
+          fi
+          print -- "Stopping DwarfStar (pid $pid)…"
+          kill -TERM "$pid" 2>/dev/null
+          for i in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+          [[ "$(owned_pid)" == "$pid" ]] && rm -f -- "$owned_pid_file"
+          [[ "$(cat -- "$raycast_pid_file" 2>/dev/null)" == "$pid" ]] && rm -f -- "$raycast_pid_file"
+          print -- "DwarfStar stopped. Its memory is free."
+        }
+
+        finish() {
+          (( finished )) && return 0
+          finished=1
+          rm -f -- "$sessions_dir/$$"
+          if other_sessions; then
+            is_dwarfstar "$(owned_pid)" && print -- "Another Troubleshoot window is using DwarfStar, so it keeps running."
+            return 0
+          fi
+          stop_owned_server
+        }
+
+        # Stops the server if this window dies without running its traps (for example, SIGKILL).
+        start_watchdog() {
+          nohup "${detach[@]}" /bin/zsh -fc '
+            sessions_dir=$1 owned_pid_file=$2 raycast_pid_file=$3 pid=$4
+            while true; do
+              sleep 5
+              [[ "$(cat -- "$owned_pid_file" 2>/dev/null)" == "$pid" ]] || exit 0
+              live=0
+              for f in "$sessions_dir"/*(N); do
+                if kill -0 "${f:t}" 2>/dev/null; then live=1; else rm -f -- "$f"; fi
+              done
+              (( live )) || break
+            done
+            if [[ "$(ps -o comm= -p "$pid" 2>/dev/null)" == *ds4-server* ]]; then
+              kill -TERM "$pid" 2>/dev/null
+              for i in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+              kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+            fi
+            [[ "$(cat -- "$owned_pid_file" 2>/dev/null)" == "$pid" ]] && rm -f -- "$owned_pid_file"
+            [[ "$(cat -- "$raycast_pid_file" 2>/dev/null)" == "$pid" ]] && rm -f -- "$raycast_pid_file"
+          ' pods-dwarfstar-watchdog "$sessions_dir" "$owned_pid_file" "$raycast_pid_file" "$1" >/dev/null 2>&1 </dev/null &!
+        }
+
+        start_server() {
+          if [[ ! -x $launcher ]]; then
+            print -u2 -- "DwarfStar launcher not found at $launcher"
+            close_prompt
+            exit 1
+          fi
+          print -- "Starting DwarfStar (\(model)) on port $port…"
+          nohup "${detach[@]}" "$launcher" >"$server_log" 2>&1 </dev/null &!
+          wait_pid=$!
+          started_here=1
+          print -- "$wait_pid" >"$owned_pid_file"
+          print -- "$wait_pid" >"$raycast_pid_file"
+          start_watchdog "$wait_pid"
+        }
+
+        trap finish EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+
+        if server_ready; then
+          if is_dwarfstar "$(owned_pid)"; then
+            print -- "DwarfStar is already running for another Troubleshoot window."
+          else
+            print -- "DwarfStar is already running on port $port. It was started outside Troubleshoot, so it keeps running afterwards."
+          fi
+        else
+          started_here=0
+          wait_pid=$(lsof -nP -t -iTCP:$port -sTCP:LISTEN 2>/dev/null | head -n 1)
+          if [[ -z $wait_pid ]] && is_dwarfstar "$(owned_pid)"; then wait_pid=$(owned_pid); fi
+          if [[ -z $wait_pid ]] && is_dwarfstar "$(cat -- "$raycast_pid_file" 2>/dev/null)"; then wait_pid=$(cat -- "$raycast_pid_file"); fi
+          if [[ -n $wait_pid ]]; then
+            print -- "DwarfStar (pid $wait_pid) is starting or stopping. Waiting for it."
+          else
+            start_server
+          fi
+          waited=0
+          print -n -- "Waiting for the model to load"
+          until server_ready; do
+            if ! kill -0 "$wait_pid" 2>/dev/null; then
+              print
+              if (( ! started_here )); then
+                start_server
+                waited=0
+                print -n -- "Waiting for the model to load"
+                continue
+              fi
+              print -u2 -- "DwarfStar exited before it was ready. Last lines of $server_log:"
+              tail -n 20 -- "$server_log" >&2
+              close_prompt
+              exit 1
+            fi
+            if (( waited >= ready_timeout )); then
+              print
+              print -u2 -- "DwarfStar was not ready after ${ready_timeout}s. See $server_log"
+              close_prompt
+              exit 1
+            fi
+            sleep 2
+            (( waited += 2 ))
+            print -n -- "."
+          done
+          print
+          print -- "DwarfStar is ready."
+        fi
+
+        if [[ ! -x \(shellQuote(codexURL.path)) ]]; then
+          print -u2 -- "Codex CLI not found at \(codexURL.path)"
+          close_prompt
+          exit 1
+        fi
+        print -- "Opening Codex with \(model) on DwarfStar. The first reply can take a minute while the prompt loads."
+        \(shellQuote(codexURL.path)) --cd \(shellQuote(repositoryURL.path)) -- "$(< \(shellQuote(promptURL.path)))"
+        agent_status=$?
+        finish
+        (( agent_status == 0 )) || print -u2 -- "Codex exited $agent_status"
+        close_prompt
+        exit $agent_status
+
+        """
+    }
+
     static func prepare(
         for episode: PipelineEpisode,
         directory: URL? = nil,
+        stateDirectory: URL = stateURL,
         fileManager: FileManager = .default
     ) throws -> PipelineTroubleshootLaunch {
         let folder = directory ?? fileManager.temporaryDirectory
             .appendingPathComponent("pods-troubleshoot-\(episode.episodeId)-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let codexHome = stateDirectory.appendingPathComponent("codex", isDirectory: true)
+        try fileManager.createDirectory(at: codexHome, withIntermediateDirectories: true)
+        let codexConfigURL = codexHome.appendingPathComponent("config.toml")
+        try codexConfig().write(to: codexConfigURL, atomically: true, encoding: .utf8)
         let prompt = prompt(for: episode)
         let promptURL = folder.appendingPathComponent("prompt.txt")
         let scriptURL = folder.appendingPathComponent("launch.zsh")
         try prompt.write(to: promptURL, atomically: true, encoding: .utf8)
-        let script = """
-        #!/bin/zsh
-        set -euo pipefail
-        export PATH=\(shellQuote(grokURL.deletingLastPathComponent().path)):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-        cd -- \(shellQuote(repositoryURL.path))
-        if [[ ! -x \(shellQuote(grokURL.path)) ]]; then
-          print -u2 -- "grok CLI not found at \(grokURL.path)"
-          print -n -- "Press any key to close."
-          read -k
-          exit 1
-        fi
-        set +e
-        grok --cwd \(shellQuote(repositoryURL.path)) --model \(shellQuote(model)) --reasoning-effort \(shellQuote(reasoningEffort)) -- "$(< \(shellQuote(promptURL.path)))"
-        status=$?
-        set -e
-        if (( status != 0 )); then
-          print -u2 -- "grok exited ${status}"
-          print -n -- "Press any key to close."
-          read -k
-        fi
-        exit "${status}"
-        """
+        let script = launchScript(promptURL: promptURL, stateDirectory: stateDirectory)
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
         return PipelineTroubleshootLaunch(
             prompt: prompt,
             promptURL: promptURL,
             scriptURL: scriptURL,
+            codexConfigURL: codexConfigURL,
             openArguments: ghosttyOpenArguments(scriptURL: scriptURL, repositoryURL: repositoryURL)
         )
     }
@@ -295,6 +526,10 @@ enum PipelineTroubleshoot {
 
     private static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func tomlQuote(_ value: String) -> String {
+        "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 }
 

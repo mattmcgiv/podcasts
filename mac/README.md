@@ -10,6 +10,14 @@ The waveform extra lists processing, queued, and stuck jobs from the local Rust 
 
 The **Pause** switch in the header stops local inference work: Whisper transcription, ad classification, and show-note generation. Downloads and sync keep running. A pause ends after four hours, or when the switch is turned off. The switch writes `~/.local/share/pods/pipeline-pause.json`, which the Rust backend reads.
 
+## Troubleshoot (AI)
+
+**Troubleshoot (AI)** on a stuck item opens Ghostty and runs Codex CLI (`/opt/homebrew/bin/codex`) with DeepSeek V4 Flash (`deepseek-v4-flash`). The model is served locally by DwarfStar `ds4-server` on `127.0.0.1:8040`. The agent diagnoses the item, then applies the smallest safe fix. That is usually the supported retry endpoint. Any code change is left uncommitted. Direct SQLite writes, commits, installs and deploys are off limits.
+
+- The window starts `~/dwarfstar/bin/ds4-flash-server` when nothing serves port 8040. When the last Troubleshoot window that uses that server closes, the server is stopped (about 94 GB is planned for it). A server started some other way, such as with the Raycast toggle, keeps running.
+- The server is detached into its own session. A watchdog stops it if the window is killed without running its exit traps.
+- Codex runs with its own `CODEX_HOME` at `~/.local/share/pods/troubleshoot/codex`, so personal MCP servers and approval settings are not loaded. Its `config.toml` is rewritten at each launch. The sandbox is workspace-write with network access, and approvals are on request. Session transcripts are saved in `sessions/`.
+
 ## Setup
 
 1. Open `mac/PodsSpeaker.xcodeproj` in Xcode.

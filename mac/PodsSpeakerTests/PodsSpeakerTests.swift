@@ -183,25 +183,70 @@ final class PodsSpeakerTests: XCTestCase {
         XCTAssertEqual(PipelineAttentionPaging.summary(itemCount: 0, page: 0), "0 of 0")
     }
 
-    func testTroubleshootLaunchUsesGrok46HighInPodcastsAndKeepsThePromptInteractive() throws {
+    func testTroubleshootLaunchRunsDeepSeekOnDwarfStarThroughCodexAndStopsTheServerAfterwards() throws {
         func episode() -> PipelineEpisode {
             PipelineEpisode(id: "24396", episodeId: 24396, title: "Coin Stories with Natalie Brunell",
                             podcastTitle: "Coin Stories", stage: "blocked", blockingReason: nil,
                             lastErrorMessage: "incomplete", completedUnits: 12, totalUnits: 20)
         }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pods-troubleshoot-test-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let launch = try PipelineTroubleshoot.prepare(for: episode(), directory: folder)
-        XCTAssertEqual(PipelineTroubleshoot.model, "grok-4.6")
-        XCTAssertEqual(PipelineTroubleshoot.reasoningEffort, "high")
+        let temporary = FileManager.default.temporaryDirectory
+        let folder = temporary.appendingPathComponent("pods-troubleshoot-test-\(UUID().uuidString)", isDirectory: true)
+        let state = temporary.appendingPathComponent("pods-troubleshoot-state-test-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: state)
+        }
+        let launch = try PipelineTroubleshoot.prepare(for: episode(), directory: folder, stateDirectory: state)
+        XCTAssertEqual(PipelineTroubleshoot.model, "deepseek-v4-flash")
+        XCTAssertEqual(PipelineTroubleshoot.provider, "ds4")
+        XCTAssertEqual(PipelineTroubleshoot.serverPort, 8040)
+
+        XCTAssertTrue(launch.prompt.contains("Job ID: 24396"))
         XCTAssertTrue(launch.prompt.contains("Episode ID: 24396"))
         XCTAssertTrue(launch.prompt.contains("Coin Stories with Natalie Brunell"))
         XCTAssertTrue(launch.prompt.contains("incomplete"))
         XCTAssertTrue(launch.prompt.contains("/Users/matthewmcgivney/projects/podcasts"))
-        XCTAssertTrue(launch.prompt.contains("Do not mutate the live SQLite database"))
+        XCTAssertTrue(launch.prompt.contains("service-error.log"))
+        XCTAssertTrue(launch.prompt.contains("-d '{\"id\":\"24396\"}' http://127.0.0.1:18180/api/internal/pipeline/retry"))
+        XCTAssertTrue(launch.prompt.contains("Do not write to the SQLite database directly"))
+        XCTAssertEqual(try String(contentsOf: launch.promptURL, encoding: .utf8), launch.prompt)
+
         let script = try String(contentsOf: launch.scriptURL, encoding: .utf8)
-        XCTAssertTrue(script.contains("grok --cwd '/Users/matthewmcgivney/projects/podcasts' --model 'grok-4.6' --reasoning-effort 'high' --"))
+        XCTAssertTrue(script.contains("export CODEX_HOME='\(state.appendingPathComponent("codex").path)'"))
+        XCTAssertTrue(script.contains("'/opt/homebrew/bin/codex' --cd '/Users/matthewmcgivney/projects/podcasts' -- \"$(< '\(launch.promptURL.path)')\""))
+        XCTAssertTrue(script.contains("launcher='/Users/matthewmcgivney/dwarfstar/bin/ds4-flash-server'"))
+        XCTAssertTrue(script.contains("models_url='http://127.0.0.1:8040/v1/models'"))
+        XCTAssertTrue(script.contains("POSIX::setsid()"))
+        XCTAssertTrue(script.contains("trap finish EXIT"))
+        XCTAssertTrue(script.contains("trap 'exit 129' HUP"))
+        XCTAssertFalse(script.contains("grok"))
         XCTAssertFalse(script.contains("launch.lock"))
+        let syntax = Process()
+        syntax.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        syntax.arguments = ["-n", launch.scriptURL.path]
+        try syntax.run()
+        syntax.waitUntilExit()
+        XCTAssertEqual(syntax.terminationStatus, 0)
+        let permissions = try FileManager.default.attributesOfItem(atPath: launch.scriptURL.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(permissions?.intValue, 0o755)
+
+        XCTAssertEqual(launch.codexConfigURL, state.appendingPathComponent("codex/config.toml"))
+        let config = try String(contentsOf: launch.codexConfigURL, encoding: .utf8)
+        for line in [
+            "model = \"deepseek-v4-flash\"",
+            "model_provider = \"ds4\"",
+            "approval_policy = \"on-request\"",
+            "sandbox_mode = \"workspace-write\"",
+            "network_access = true",
+            "base_url = \"http://127.0.0.1:8040/v1\"",
+            "wire_api = \"responses\"",
+            "[projects.\"/Users/matthewmcgivney/projects/podcasts\"]",
+            "daemon_auto_start = false",
+        ] {
+            XCTAssertTrue(config.contains(line), line)
+        }
+        XCTAssertFalse(config.contains("mcp_servers"))
+
         XCTAssertEqual(launch.openArguments, [
             "-na", "Ghostty.app",
             "--args",
@@ -210,9 +255,6 @@ final class PodsSpeakerTests: XCTestCase {
             "--quit-after-last-window-closed=true",
             "--initial-command=direct:\(launch.scriptURL.path)",
         ])
-        XCTAssertEqual(try String(contentsOf: launch.promptURL, encoding: .utf8), launch.prompt)
-        let permissions = try FileManager.default.attributesOfItem(atPath: launch.scriptURL.path)[.posixPermissions] as? NSNumber
-        XCTAssertEqual(permissions?.intValue, 0o755)
     }
 
     func testAdRemovalProtocolAndProgressCadenceAreVersionedForLiveStreaming() {
