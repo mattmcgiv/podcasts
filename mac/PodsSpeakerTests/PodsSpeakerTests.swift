@@ -160,6 +160,25 @@ final class PodsSpeakerTests: XCTestCase {
         XCTAssertTrue(snapshot.items[1].isWaiting)
     }
 
+    func testAttentionRowsShowTheEpisodeReleaseDate() throws {
+        let data = Data(#"{"observedAt":100,"workerError":null,"items":[{"id":"episode:7","episodeId":7,"title":"Old","podcastTitle":"Show","publishedAt":1764806400,"stage":"blocked","state":"needs_attention","lastErrorMessage":"Processing failed. Completed work is retained.","canRetry":true},{"id":"submission","episodeId":0,"title":"Submitted video","podcastTitle":"Listen","publishedAt":null,"stage":"blocked","state":"needs_attention","lastErrorMessage":"Lookup failed","canRetry":true},{"id":"episode:8","episodeId":8,"title":"Older backend","podcastTitle":"Show","stage":"blocked","state":"needs_attention","canRetry":true}]}"#.utf8)
+        let snapshot = try JSONDecoder().decode(PipelineSnapshot.self, from: data)
+        XCTAssertEqual(snapshot.items[0].publishedAt, 1764806400)
+        XCTAssertNil(snapshot.items[1].publishedAt)
+        XCTAssertNil(snapshot.items[1].releaseLabel)
+        XCTAssertNil(snapshot.items[2].publishedAt)
+        let utc = TimeZone(identifier: "UTC")!
+        let us = Locale(identifier: "en_US")
+        XCTAssertEqual(PipelineEpisode.releaseDate(publishedAt: 1764806400, locale: us, timeZone: utc), "Dec 4, 2025")
+        XCTAssertNil(PipelineEpisode.releaseDate(publishedAt: 0, locale: us, timeZone: utc))
+        let old = snapshot.items[0]
+        XCTAssertEqual(old.releaseLabel, old.releaseDate.map { "Released \($0)" })
+        XCTAssertEqual(old.copyDetails, "Old\nID: episode:7\n\(old.releaseLabel!)\nNeeds attention\nProcessing failed. Completed work is retained.")
+        XCTAssertEqual(snapshot.items[1].copyDetails, "Submitted video\nID: submission\nNeeds attention\nLookup failed")
+        XCTAssertTrue(PipelineTroubleshoot.prompt(for: old).contains("Released: \(old.releaseDate!)"))
+        XCTAssertTrue(PipelineTroubleshoot.prompt(for: snapshot.items[1]).contains("Released: unknown"))
+    }
+
     func testAttentionPagingShowsFiveItemsAndClampsPastTheLastPage() {
         func episode(_ id: Int) -> PipelineEpisode {
             PipelineEpisode(id: String(id), episodeId: id, title: "Episode \(id)", podcastTitle: "Show",

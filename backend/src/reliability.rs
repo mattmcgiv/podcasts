@@ -260,7 +260,7 @@ fn label(stage: &str) -> &str {
 pub fn status(conn: &Connection) -> Result<Value, Error> {
     let now = now_unix();
     let mut items = Vec::new();
-    let mut stmt = conn.prepare("SELECT j.episode_id,e.title,p.title,j.stage,j.error,j.attempts,j.next_retry_at,j.completed_units,j.total_units,j.updated_at,j.stage_started_at,j.owner,j.error_code,j.last_progress_at FROM browser_pending_jobs q JOIN browser_jobs j ON j.episode_id=q.episode_id JOIN episodes e ON e.id=j.episode_id JOIN podcasts p ON p.id=e.podcast_id ORDER BY j.priority DESC,e.published_at,e.id")?;
+    let mut stmt = conn.prepare("SELECT j.episode_id,e.title,p.title,j.stage,j.error,j.attempts,j.next_retry_at,j.completed_units,j.total_units,j.updated_at,j.stage_started_at,j.owner,j.error_code,j.last_progress_at,e.published_at FROM browser_pending_jobs q JOIN browser_jobs j ON j.episode_id=q.episode_id JOIN episodes e ON e.id=j.episode_id JOIN podcasts p ON p.id=e.podcast_id ORDER BY j.priority DESC,e.published_at,e.id")?;
     for row in stmt.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -277,6 +277,7 @@ pub fn status(conn: &Connection) -> Result<Value, Error> {
             r.get::<_, Option<i64>>(11)?,
             r.get::<_, Option<String>>(12)?,
             r.get::<_, i64>(13)?,
+            r.get::<_, i64>(14)?,
         ))
     })? {
         let (
@@ -294,6 +295,7 @@ pub fn status(conn: &Connection) -> Result<Value, Error> {
             owner,
             code,
             last_progress,
+            published,
         ) = row?;
         let wait = error.as_deref().filter(|e| {
             matches!(
@@ -327,7 +329,7 @@ pub fn status(conn: &Connection) -> Result<Value, Error> {
             Some("storage_limit") => Some("Waiting for disk space".into()),
             _ => error.as_deref().map(safe_detail),
         };
-        items.push(json!({"id":format!("episode:{episode}"),"episodeId":episode,"title":title,"podcastTitle":podcast,"stage":stage,"state":state,"statusLabel":label(&stage),"message":reason,"lastErrorMessage":wait.or(error.as_deref()).map(|e|if wait.is_some(){e.to_string()}else{safe_detail(e)}),"blockingReason":null,"completedUnits":done,"totalUnits":total,"attempts":attempts,"nextRetryAt":if state=="retry_scheduled" {Some(next)}else{None},"updatedAt":updated,"stageStartedAt":started,"lastProgressAt":last_progress,"stalled":owner.is_some()&&updated>0&&now-updated>300,"errorCode":code,"canRetry":matches!(state,"needs_attention"|"retry_scheduled")}));
+        items.push(json!({"id":format!("episode:{episode}"),"episodeId":episode,"title":title,"podcastTitle":podcast,"publishedAt":(published>0).then_some(published),"stage":stage,"state":state,"statusLabel":label(&stage),"message":reason,"lastErrorMessage":wait.or(error.as_deref()).map(|e|if wait.is_some(){e.to_string()}else{safe_detail(e)}),"blockingReason":null,"completedUnits":done,"totalUnits":total,"attempts":attempts,"nextRetryAt":if state=="retry_scheduled" {Some(next)}else{None},"updatedAt":updated,"stageStartedAt":started,"lastProgressAt":last_progress,"stalled":owner.is_some()&&updated>0&&now-updated>300,"errorCode":code,"canRetry":matches!(state,"needs_attention"|"retry_scheduled")}));
     }
     let mut stmt = conn.prepare("SELECT id,kind,state,attempts,next_retry_at,updated_at,error,error_code,source FROM browser_intake WHERE episode_id IS NULL AND state!='cancelled' ORDER BY created_at,id")?;
     for row in stmt.query_map([], |r| {
@@ -366,7 +368,7 @@ pub fn status(conn: &Connection) -> Result<Value, Error> {
             "working" => "working",
             _ => "queued",
         };
-        items.push(json!({"id":id,"episodeId":0,"title":title,"podcastTitle":"Listen","stage":stage,"state":state,"statusLabel":label(&stage),"message":error,"lastErrorMessage":error,"blockingReason":null,"completedUnits":null,"totalUnits":null,"attempts":attempts,"nextRetryAt":if state=="retry_scheduled"{Some(next)}else{None},"updatedAt":updated,"canRetry":matches!(state,"needs_attention"|"retry_scheduled"),"errorCode":code}));
+        items.push(json!({"id":id,"episodeId":0,"title":title,"podcastTitle":"Listen","publishedAt":null,"stage":stage,"state":state,"statusLabel":label(&stage),"message":error,"lastErrorMessage":error,"blockingReason":null,"completedUnits":null,"totalUnits":null,"attempts":attempts,"nextRetryAt":if state=="retry_scheduled"{Some(next)}else{None},"updatedAt":updated,"canRetry":matches!(state,"needs_attention"|"retry_scheduled"),"errorCode":code}));
     }
     let mut recent = conn.prepare("SELECT i.id,i.kind,i.episode_id,e.title,EXISTS(SELECT 1 FROM browser_publications b WHERE b.episode_id=i.episode_id AND json_array_length(b.notes_json)>0 AND NOT EXISTS(SELECT 1 FROM browser_missing_artifacts m WHERE m.episode_id=b.episode_id)),i.updated_at FROM browser_intake i LEFT JOIN episodes e ON e.id=i.episode_id WHERE i.episode_id IS NOT NULL ORDER BY i.created_at DESC LIMIT 30")?;
     let recent = recent.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"episodeId":r.get::<_,i64>(2)?,"title":r.get::<_,String>(3)?,"published":r.get::<_,bool>(4)?,"updatedAt":r.get::<_,i64>(5)?})))?.collect::<Result<Vec<_>,_>>()?;

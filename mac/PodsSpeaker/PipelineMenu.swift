@@ -19,6 +19,8 @@ struct PipelineEpisode: Decodable, Identifiable {
     var canRetry: Bool? = nil
     var updatedAt: Int? = nil
     var stalled: Bool? = nil
+    /// Unix seconds from the feed; nil for links that have no episode yet or a feed without dates.
+    var publishedAt: Int? = nil
 
     var needsAttention: Bool { state == "needs_attention" || ["failed", "blocked", "review"].contains(stage) || blockingReason != nil }
     var isWaiting: Bool { state == "queued" || state == "waiting" || state == "retry_scheduled" || ["queued", "downloaded", "retry"].contains(stage) || ["memory_busy", "omlx_busy", "power_unplugged", "power_status_unavailable", "pipeline_paused"].contains(lastErrorMessage ?? "") }
@@ -46,6 +48,17 @@ struct PipelineEpisode: Decodable, Identifiable {
     var attentionLabel: String {
         if let blockingReason { return blockingReason.replacingOccurrences(of: "_", with: " ").capitalized }
         return lastErrorMessage ?? "Processing failed"
+    }
+    var releaseDate: String? { publishedAt.flatMap { Self.releaseDate(publishedAt: $0) } }
+    var releaseLabel: String? { releaseDate.map { "Released \($0)" } }
+    var copyDetails: String {
+        [title, "ID: \(id)", releaseLabel, stageLabel, attentionLabel].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    static func releaseDate(publishedAt: Int, locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String? {
+        guard publishedAt > 0 else { return nil }
+        let style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone)
+        return Date(timeIntervalSince1970: Double(publishedAt)).formatted(style)
     }
 
     func displayStage(power: PipelinePower) -> String {
@@ -184,6 +197,7 @@ struct PipelineTroubleshootLaunch: Equatable {
 /// Troubleshoot window that relies on it closes. A server started elsewhere keeps running.
 enum PipelineTroubleshoot {
     static let model = "deepseek-v4-flash"
+    static let modelDisplayName = "DeepSeek V4 Flash"
     static let provider = "ds4"
     static let reasoningEffort = "high"
     static let contextWindow = 100_000
@@ -223,6 +237,7 @@ enum PipelineTroubleshoot {
         Episode ID: \(episode.episodeId)
         Title: \(episode.title)
         Podcast: \(episode.podcastTitle)
+        Released: \(episode.releaseDate ?? "unknown")
         Pipeline stage: \(episode.stage) (\(episode.stageLabel))
         Attention: \(episode.attentionLabel)
         Last error: \(episode.lastErrorMessage ?? "none")
@@ -1057,14 +1072,24 @@ private struct PipelineAttentionRow: View {
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(2)
                 .help(episode.title)
-            Text("\(episode.podcastTitle) · \(episode.attentionLabel)")
+            HStack(spacing: 4) {
+                Text(episode.podcastTitle).lineLimit(1)
+                if let release = episode.releaseLabel {
+                    Text("·")
+                    Text(release).foregroundStyle(Color.white.opacity(0.85)).fixedSize()
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(PipelineTheme.muted)
+            .help([episode.podcastTitle, episode.releaseLabel].compactMap { $0 }.joined(separator: "\n"))
+            Text(episode.attentionLabel)
                 .font(.system(size: 12))
                 .foregroundStyle(PipelineTheme.muted)
                 .lineLimit(2)
                 .help("\(episode.title)\n\(episode.attentionLabel)")
             HStack(spacing: 10) {
                 if episode.canRetry == true { Button("Retry",action: onRetry).buttonStyle(.plain) }
-                Button("Copy details") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString("\(episode.title)\nID: \(episode.id)\n\(episode.stageLabel)\n\(episode.attentionLabel)",forType: .string) }.buttonStyle(.plain)
+                Button("Copy details") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(episode.copyDetails,forType: .string) }.buttonStyle(.plain)
                 Button(action: onTroubleshoot) {
                     Text("Troubleshoot (AI)")
                         .font(.system(size: 11, weight: .semibold))
@@ -1075,7 +1100,7 @@ private struct PipelineAttentionRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Troubleshoot \(episode.title) with AI")
-                .help("Open a new Ghostty window with Grok 4.6 high in ~/projects/podcasts")
+                .help("Open a new Ghostty window running \(PipelineTroubleshoot.modelDisplayName) (local, \(PipelineTroubleshoot.reasoningEffort) reasoning) in ~/projects/podcasts")
                 Spacer(minLength: 0)
                 Button(action: onDismiss) {
                     Text("Dismiss").underline()

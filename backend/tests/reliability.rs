@@ -277,3 +277,20 @@ fn missing_media_is_queued_to_rebuild_and_show_notes_are_retained() {
             .is_empty()
     );
 }
+#[test]
+fn pipeline_items_carry_the_episode_release_date() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute("INSERT INTO podcasts(id,feed_url,title,created_at) VALUES(1,'https://example.org/feed','Example',0)", []).unwrap();
+    db.execute("INSERT INTO episodes(id,podcast_id,guid,title,audio_url,published_at) VALUES(1,1,'a','Dated','https://example.org/a.mp3',1764806400),(2,1,'b','Undated','https://example.org/b.mp3',0)", []).unwrap();
+    db.execute("INSERT INTO browser_jobs(episode_id,stage,attempts,error) VALUES(1,'blocked',4,'failed'),(2,'blocked',4,'failed')", []).unwrap();
+    db.with_transaction(|tx| enqueue(tx, "article", "https://example.org/story"))
+        .unwrap();
+    let value = status(&db.lock().unwrap()).unwrap();
+    let items = value["items"].as_array().unwrap();
+    let find = |title: &str| items.iter().find(|i| i["title"] == title).unwrap().clone();
+    assert_eq!(find("Dated")["publishedAt"], 1764806400);
+    assert_eq!(find("Undated")["publishedAt"], Value::Null);
+    let article = items.iter().find(|i| i["podcastTitle"] == "Listen").unwrap();
+    assert!(article.get("publishedAt").is_some());
+    assert_eq!(article["publishedAt"], Value::Null);
+}
