@@ -162,7 +162,18 @@ def wait_for_acme_dns(validation):
 def certificate(renew=False):
     config = read_config()
     import shlex
-    hook = shlex.join([sys.executable, str(Path(__file__).resolve())])
+    # Do not resolve(): when the service runs this, __file__ sits behind the
+    # current symlink. A resolved path pins the hook to one release, and a
+    # later install deletes that release, breaking every renewal.
+    hook = shlex.join([sys.executable, str(Path(__file__).absolute())])
+    # Renewals reuse the hook paths stored in the renewal configs from whenever
+    # the certificate was issued. Re-pin them to this copy so installs that
+    # rotate the runtime cannot strand future renewals.
+    for conf in (STATE / "certificates/renewal").glob("*.conf"):
+        text = conf.read_text()
+        text = re.sub(r"(?m)^manual_auth_hook = .*$", f"manual_auth_hook = {hook} acme-auth", text)
+        text = re.sub(r"(?m)^manual_cleanup_hook = .*$", f"manual_cleanup_hook = {hook} acme-cleanup", text)
+        conf.write_text(text)
     args = ["uv", "tool", "run", "--from", "certbot==5.8.0", "certbot"]
     args += ["renew"] if renew else ["certonly", "--manual", "--preferred-challenges", "dns", "-d", DOMAIN,
         "--email", config["acme_email"], "--agree-tos", "--manual-auth-hook", hook + " acme-auth", "--manual-cleanup-hook", hook + " acme-cleanup"]
