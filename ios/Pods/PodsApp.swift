@@ -155,6 +155,7 @@ final class AppCoordinator {
             "lastError": library.lastError ?? "",
             "downloadNotice": downloads.notice ?? "",
             "playing": Player.shared.current?.id ?? 0,
+            "signingInstallID": Bundle.main.object(forInfoDictionaryKey: "PodsInstallID") as? String ?? "",
             "signingExpiresAt": Signing.expiry?.timeIntervalSince1970 ?? 0,
         ]
     }

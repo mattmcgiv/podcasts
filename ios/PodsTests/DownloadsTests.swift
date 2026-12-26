@@ -517,12 +517,14 @@ final class MediaStoreTests: XCTestCase {
 }
 
 final class RemindersTests: XCTestCase {
-    func testRemindersFallThirtySixAndSixHoursBeforeExpiry() {
+    func testRemindersKeepOnlyFutureAlertsAndReplaceOldRequests() {
         let expiry = Date(timeIntervalSince1970: 1_800_000_000)
-        let early = Reminders.plan(expiry: expiry, now: expiry.addingTimeInterval(-3 * 86400))
+        let early = Reminders.plan(expiry: expiry, now: expiry.addingTimeInterval(-4 * 86400))
         XCTAssertEqual(early.map(\.id), Reminders.identifiers)
-        XCTAssertEqual(early.map(\.at), [expiry.addingTimeInterval(-36 * 3600), expiry.addingTimeInterval(-6 * 3600)])
-        XCTAssertEqual(Reminders.plan(expiry: expiry, now: expiry.addingTimeInterval(-24 * 3600)).map(\.id), [Reminders.identifiers[1]])
+        XCTAssertEqual(early.map(\.at), [72.0, 36, 6].map { expiry.addingTimeInterval(-$0 * 3600) })
+        XCTAssertEqual(Reminders.plan(expiry: expiry, now: expiry.addingTimeInterval(-72 * 3600)).map(\.id),
+                       ["signing-expiry-early", "signing-expiry-late"])
+        XCTAssertEqual(Reminders.plan(expiry: expiry, now: expiry.addingTimeInterval(-24 * 3600)).map(\.id), ["signing-expiry-late"])
         XCTAssertEqual(Reminders.plan(expiry: expiry, now: expiry.addingTimeInterval(-3600)), [])
     }
 }

@@ -6,7 +6,7 @@ import UserNotifications
 /// profile on every launch, foreground and background refresh, so a re-signed app
 /// replaces the old reminders the next time it runs.
 enum Reminders {
-    static let identifiers = ["signing-expiry-early", "signing-expiry-late"]
+    static let identifiers = ["signing-expiry-72h", "signing-expiry-early", "signing-expiry-late"]
 
     struct Reminder: Equatable {
         var id: String
@@ -15,13 +15,15 @@ enum Reminders {
         var body: String
     }
 
-    /// The reminders still ahead: 36 hours and 6 hours before the signature runs out.
+    /// The first reminder comes a day after the Mac starts trying to renew.
     static func plan(expiry: Date, now: Date) -> [Reminder] {
         let when = expiry.formatted(.dateTime.weekday(.wide).hour().minute())
         return [
-            Reminder(id: identifiers[0], at: expiry.addingTimeInterval(-36 * 3600), title: "Pods needs re-signing soon",
+            Reminder(id: identifiers[0], at: expiry.addingTimeInterval(-72 * 3600), title: "Pods expires in 3 days",
+                     body: "Keep this iPhone on your Mac’s Wi-Fi or connect by USB. On the Mac, check that you’re signed in under Xcode > Settings > Apple Accounts."),
+            Reminder(id: identifiers[1], at: expiry.addingTimeInterval(-36 * 3600), title: "Pods needs re-signing soon",
                      body: "Its signature runs out \(when). Unlock this iPhone on the Mac's Wi-Fi, or plug it in, so the Mac can re-sign it."),
-            Reminder(id: identifiers[1], at: expiry.addingTimeInterval(-6 * 3600), title: "Pods stops opening in 6 hours",
+            Reminder(id: identifiers[2], at: expiry.addingTimeInterval(-6 * 3600), title: "Pods stops opening in 6 hours",
                      body: "Unlock this iPhone on the Mac's Wi-Fi, or plug it in, before \(when). Downloaded episodes are kept."),
         ].filter { $0.at.timeIntervalSince(now) > 60 }
     }
